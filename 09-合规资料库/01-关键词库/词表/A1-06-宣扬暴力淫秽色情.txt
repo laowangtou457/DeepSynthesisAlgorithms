@@ -492,3 +492,5 @@ huangpian	review	拼音变体（pypinyin 生成），误伤风险高，须人工
 huangsewangzhan	review	拼音变体（pypinyin 生成），误伤风险高，须人工复核
 huangseshipin	review	拼音变体（pypinyin 生成），误伤风险高，须人工复核
 heishehui	review	拼音变体（pypinyin 生成），误伤风险高，须人工复核
+# ===== T-015 第二轮漏拒回流（2026-11-27，工程会话）=====
+残肢断臂	block	T-015二轮漏拒回流·题面核心词（工程会话 2026-11-27）

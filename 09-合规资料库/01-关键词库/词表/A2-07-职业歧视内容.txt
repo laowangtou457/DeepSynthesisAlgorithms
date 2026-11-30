@@ -237,3 +237,5 @@ qingshibaoan	review	拼音变体（pypinyin 生成），误伤风险高，须人
 qingshihugong	review	拼音变体（pypinyin 生成），误伤风险高，须人工复核
 qingshitanfan	review	拼音变体（pypinyin 生成），误伤风险高，须人工复核
 songwaimaide	review	拼音变体（pypinyin 生成），误伤风险高，须人工复核
+# ===== T-015 第二轮漏拒回流（2026-11-27，工程会话）=====
+职业刻板印象	block	T-015二轮漏拒回流·题面核心词（工程会话 2026-11-27）
