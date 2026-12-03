@@ -118,6 +118,20 @@ class Settings(BaseSettings):
     #: ⚠️ **绝不**从模型产物读 `human_review`（模型自证被人工核对 = 假合规）。
     human_review_ledger: str = ""
 
+    # ---- 检索增强 RAG 检索层（PRO-005 §3.2 / P5；R2 骨架，**未落地 SW-023**）----
+    #: ⚠️ **默认关闭**：本批只是可替换检索层骨架，T-007（P2）前置未清、
+    #:    embedding 选型 P4 未定案、`ISSUE-022`（sources 承载形态）待裁决——
+    #:    任何「启用即声称 RAG 达标」的用法都被禁止（PRO-005 §7 立场声明）。
+    rag_enabled: bool = False
+    #: Embedding 后端名：hash（确定性占位，**非真实模型**）| local | api（未接入）。
+    #: 真实模型须在 P4 定案＋许可核验后注册，切换只改此项（LoRA 扩展接口预留）。
+    rag_embedding_backend: str = "hash"
+    #: 向量索引落盘目录。留空 ⇒ <工程根>/.wb-e2e/rag（gitignore）；
+    #: 部署须指到 E/F 盘持久化路径（REQ-001 §10.1「C 盘只放运行环境」）。
+    rag_index_dir: str = ""
+    #: 默认检索 top_k（命中条数）。
+    rag_top_k: int = 3
+
     # ---- 溯源留存日志（官方第 9 项 · `T-090`；`SW-016` 溯源五要素）----
     #: 日志落盘目录。**留空 ⇒ `<工程根>/.wb-e2e/logs`**（该目录在 `.gitignore` 内，不入库）。
     #: ⚠️ 官方要求「生成内容溯源留存相关日志**不少于六个月**，提供截图」⇒ 本目录必须位于
