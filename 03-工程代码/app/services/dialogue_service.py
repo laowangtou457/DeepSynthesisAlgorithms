@@ -18,6 +18,7 @@ from app.core.logging import digest, get_logger
 from app.inference.base import GenParams
 from app.inference.registry import get_backend
 from app.prompts.loader import PromptRepository, Template
+from app.repositories.retriever_repo import RetrievalHit
 from app.repositories.session_repo import SessionRecord, SessionRepository
 from app.services.output_schema import (
     cap_pack_array_bounds,
@@ -27,6 +28,7 @@ from app.services.output_schema import (
 )
 from app.services.pack_meta import apply_service_truth, build_pack_meta
 from app.services import artifact_contract, content_adequacy, quality_gate
+from app.services.rag_service import RagService
 from app.services.coverage_reconcile import DIALOGUE_SPEED_MAX, reconcile_coverage_gaps
 from app.services.segment import (
     SCRIPT_ACTION_MAX_CHARS,
@@ -633,6 +635,105 @@ class DialogueService:
         return self._result(rec, "revise", target_stage, target_stage)
 
     # ------------------------------------------------------ 安全双闸（`T-005`）
+    # ------------------------------------------------------------------ R3 检索增强注入（PRO-005 §3.2/§4）
+    def _rag_components(self) -> "RagService":
+        """惰性装配 RAG 检索组件（实例级单例缓存；读配置开关与索引目录）。"""
+        cached = getattr(self, "_rag_cache", None)
+        if cached is not None:
+            return cached
+        from app.core.config import get_settings
+        from app.inference.embedding_backend import get_embedder
+        from app.repositories.retriever_repo import RetrieverRepository
+
+        s = get_settings()
+        index_dir = s.rag_index_dir or str(RagService.default_index_dir())
+        rag = RagService(RetrieverRepository(index_dir), get_embedder(s.rag_embedding_backend))
+        self._rag_cache = rag
+        return rag
+
+    def _maybe_inject_retrieval(
+        self, tpl_stage: str, seg: str, seg_vars: dict[str, Any], prompt_text: str
+    ) -> tuple[str, dict[str, Any] | None]:
+        """R3 检索增强注入骨架（`APP_RAG_INJECT_ENABLED`，默认 false ⇒ 零行为变化）。
+
+        ⚠️ **PRO-005 §4 硬约束的代码级证据**：检索命中内容属外部输入，
+        注入前逐条过输入侧双闸（`SafetyService.inspect_input` ＋ `check_injection`，
+        与 `_guard_input` 同款）；**安全服务未接线时一律不注入**（fail-closed，
+        不假装通过）；命中双闸的条目剔除并留分类码（不落受控词明文）。
+        ⚠️ **sources 仅服务侧留痕（trace `rag_retrieval` 字段），不进交付包**——
+        `ISSUE-022` 候选 (a) 口径（语料来源在 `DATA-001` §3 `SRC-005` 登记）。
+        ⚠️ 检索是增强项：任何失败（装配/检索/全剔除）都**降级为原 prompt 继续**，
+        如实留痕，不阻断生成（PRO-005 §3.7 哲学）。
+        """
+        from app.core.config import get_settings
+
+        if not get_settings().rag_inject_enabled:
+            return prompt_text, None
+        info: dict[str, Any] = {"stage": tpl_stage, "segment": seg, "enabled": True}
+
+        def _degrade(reason: str) -> tuple[str, dict[str, Any]]:
+            info["degraded"] = True
+            info["degrade_reason"] = reason
+            return prompt_text, info
+
+        try:
+            rag = self._rag_components()
+        except Exception as exc:  # noqa: BLE001 —— 装配失败降级留痕，不阻断生成
+            return _degrade(f"assemble_failed:{type(exc).__name__}")
+
+        query = " ".join(str(v) for v in seg_vars.values() if isinstance(v, str)).strip()[:200]
+        if not query:
+            return _degrade("empty_query")
+
+        try:
+            result = rag.retrieve(query, top_k=get_settings().rag_top_k)
+        except Exception as exc:  # noqa: BLE001
+            return _degrade(f"retrieve_failed:{type(exc).__name__}")
+
+        info["query_chars"] = len(query)
+        if result.degraded:
+            info["degraded"] = True
+            info["degrade_reason"] = result.degrade_reason
+            info["notes"] = list(result.notes)
+            return prompt_text, info
+
+        # ---- 先过闸、再注入（PRO-005 §4）----
+        safety = self._safety_resolver()
+        if safety is None:
+            # 无闸可用 ⇒ fail-closed 不注入（不假装通过，同 `_guard_input` 纪律）
+            return _degrade("guard_unavailable")
+
+        used: list[RetrievalHit] = []
+        dropped: list[dict[str, Any]] = []
+        for hit in result.hits:
+            verdict = safety.inspect_input(hit.text)
+            injection = safety.check_injection(hit.text)
+            if verdict.passed and not injection.blocked:
+                used.append(hit)
+            else:
+                # 受控类只记分类码与计数，绝不落命中词明文
+                dropped.append(
+                    {
+                        "doc_id": hit.doc_id,
+                        "hit_categories": [h.category_id for h in verdict.hits],
+                        "injection_blocked": injection.blocked,
+                    }
+                )
+        info.update(
+            hits_total=len(result.hits),
+            hits_used=len(used),
+            hits_dropped=len(dropped),
+            dropped=dropped,
+            sources=[{"doc_id": h.doc_id} for h in used],
+        )
+        if not used:
+            return _degrade("all_hits_guarded")
+
+        block = "\n\n".join(f"[ref:{h.doc_id}] {h.text}" for h in used)
+        info["injected_chars"] = len(block)
+        info["degraded"] = False
+        return prompt_text + "\n\n[retrieved_context]\n" + block, info
+
     def _guard_input(self, variables: dict[str, Any]) -> dict[str, Any] | None:
         """`SW-009` 输入前置检测 ＋ `SW-011` 提示注入防护。
 
@@ -1249,6 +1350,12 @@ class DialogueService:
             # 未失败段也会读到与本段无关的条目 ⇒ 前置「只纠正与本段相关者」免责句，防未
             # 失败段被反馈诱发改写（甲试点第 2 轮「重采产出更差样本」的同族风险）。
             prompt_text = f"[stage:{tpl_stage}]\n{rendered.as_text()}"
+            # ---- R3（PRO-005 §3.2/§4）：检索增强注入。`APP_RAG_INJECT_ENABLED`
+            #      默认 false ⇒ 开关关时零行为变化；注入前逐条过输入侧双闸，
+            #      任何失败一律降级为原 prompt 继续（见 `_maybe_inject_retrieval`）。
+            prompt_text, rag_info = self._maybe_inject_retrieval(
+                tpl_stage, seg, seg_vars, prompt_text
+            )
             if retry_feedback:
                 note = (
                     "（失败未能定位到具体段：以下为本轮全段需注意的判据失败；"
@@ -1315,6 +1422,9 @@ class DialogueService:
                     "completion_tokens": result.completion_tokens,
                     # ---- 乙：本段采样是否带判据反馈（「注入了没有」必须可核查）----
                     "retry_feedback": bool(retry_feedback),
+                    # ---- R3：检索增强注入留痕（None＝开关关或未触发）。命中来源
+                    #      仅服务侧 trace 留痕，不进交付包（`ISSUE-022` 候选 (a)）。
+                    "rag_retrieval": rag_info,
                     # ---- `T-117` ② 观测位：本段 dialogue 行数解码上限（非 script
                     #      场段为 None；截断轮可对账「预算数字是否合理」）----
                     "dialogue_max_items": (

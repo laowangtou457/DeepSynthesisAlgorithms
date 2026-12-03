@@ -135,6 +135,10 @@ class Settings(BaseSettings):
     rag_index_dir: str = ""
     #: 默认检索 top_k（命中条数）。
     rag_top_k: int = 3
+    #: **R3 注入开关（默认 false）**：true 时检索 context 经输入侧双闸后拼入生成 prompt
+    #:    （PRO-005 §3.2 R3／§4 硬约束）；off 时零行为变化。⚠️ 属行为改变类开关，
+    #:    与 `ISSUE-022`（sources 承载形态）待项目方确认前不得翻默认。
+    rag_inject_enabled: bool = False
 
     # ---- 溯源留存日志（官方第 9 项 · `T-090`；`SW-016` 溯源五要素）----
     #: 日志落盘目录。**留空 ⇒ `<工程根>/.wb-e2e/logs`**（该目录在 `.gitignore` 内，不入库）。
