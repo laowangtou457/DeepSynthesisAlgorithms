@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 
@@ -81,6 +82,110 @@ class HashEmbeddingBackend(EmbeddingBackend):
         return vec
 
 
+class Qwen3EmbeddingBackend(EmbeddingBackend):
+    """Qwen3-Embedding 真实模型后端（**P4 选型定案**，2026-12-03 项目方拍板）。
+
+    - 权重：`E:\\models\\Qwen3-Embedding-0.6B`（Apache 2.0，ModelScope 下载，
+      官方核验留痕 `DEV-20261203-003`；CM-001 §11.3 第 5 行登记）。
+    - 编码：causal LM **last-token pooling** ＋ L2 归一化（官方推荐用法）；
+      默认输出 1024 维（模型支持 MRL 自定义 32~1024，本骨架先用原生维度）。
+    - 设备：默认 **CPU**（`PRO-005` §3.6 路线 2——显存让给生成模型）；
+      `torch` / `transformers` 属可选依赖（`pip install .[rag]`），**延迟加载**，
+      未安装或权重缺失时在首次 `encode` 才报错（import 本模块不受影响）。
+    """
+
+    name = "qwen3"
+    is_placeholder = False
+    #: 官方模型卡的检索指令前缀（instruction-aware；骨架期默认关闭）
+    QUERY_INSTRUCTION = ""
+
+    def __init__(
+        self,
+        model_dir: str | None = None,
+        *,
+        dimension: int = 1024,
+        device: str = "cpu",
+        max_length: int = 2048,
+        batch_size: int = 16,
+    ) -> None:
+        self.dimension = dimension
+        self._model_dir = model_dir
+        self._device = device
+        self._max_length = max_length
+        self._batch_size = batch_size
+        self._model = None
+        self._tokenizer = None
+
+    def _ensure_loaded(self) -> None:
+        if self._model is not None:
+            return
+        if self._model_dir is None:
+            from app.core.config import get_settings
+
+            self._model_dir = get_settings().rag_embedding_model_dir
+        if not self._model_dir:
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                "Qwen3-Embedding 权重目录未配置（APP_RAG_EMBEDDING_MODEL_DIR）",
+            )
+        try:
+            import torch
+            from transformers import AutoModel, AutoTokenizer
+        except ImportError as exc:  # 可选依赖未装——如实报，不静默降级
+            raise AppError(
+                ErrorCode.NOT_IMPLEMENTED,
+                "RAG 依赖未安装（torch/transformers 属可选组）：pip install .[rag]",
+            ) from exc
+
+        if not Path(self._model_dir).exists():
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                f"embedding 权重目录不存在：{self._model_dir}",
+            )
+        self._tokenizer = AutoTokenizer.from_pretrained(
+            self._model_dir, padding_side="left", trust_remote_code=False
+        )
+        self._model = (
+            AutoModel.from_pretrained(self._model_dir, trust_remote_code=False)
+            .to(self._device)
+            .eval()
+        )
+        self._torch = torch
+
+    @staticmethod
+    def _last_token_pool(last_hidden_state, attention_mask):
+        """官方 last-token pooling：兼容左右两种 padding（按 mask 找每行末个有效位）。"""
+        import torch
+
+        mask = attention_mask.unsqueeze(-1)
+        seq_len = mask.sum(dim=1)
+        idx = (seq_len - 1).view(-1, 1, 1).expand(-1, 1, last_hidden_state.size(-1))
+        return torch.gather(last_hidden_state, 1, idx).squeeze(1)
+
+    def encode(self, texts: list[str]) -> np.ndarray:
+        self._ensure_loaded()
+        torch = self._torch
+        if not texts:
+            return np.zeros((0, self.dimension), dtype="float32")
+        outputs: list[np.ndarray] = []
+        with torch.no_grad():
+            for start in range(0, len(texts), self._batch_size):
+                batch = texts[start : start + self._batch_size]
+                encoded = self._tokenizer(
+                    batch,
+                    padding=True,
+                    truncation=True,
+                    max_length=self._max_length,
+                    return_tensors="pt",
+                ).to(self._device)
+                hidden = self._model(**encoded).last_hidden_state
+                pooled = self._last_token_pool(hidden, encoded["attention_mask"])
+                pooled = torch.nn.functional.normalize(pooled, p=2, dim=1)
+                # 权重可能为 BFloat16（CPU numpy 不支持）——先转 float32 再落 numpy
+                outputs.append(pooled.float().cpu().numpy().astype("float32"))
+        return np.vstack(outputs)
+
+
 _FACTORIES: dict[str, Callable[[], EmbeddingBackend]] = {}
 
 
@@ -99,7 +204,19 @@ def _unavailable(name: str) -> Callable[[], EmbeddingBackend]:
     return factory
 
 
+def _qwen3_factory() -> EmbeddingBackend:
+    """运行时读配置装配（不加载权重；首次 encode 才触发）。"""
+    from app.core.config import get_settings
+
+    s = get_settings()
+    return Qwen3EmbeddingBackend(
+        model_dir=s.rag_embedding_model_dir or None,
+        device=s.rag_embedding_device,
+    )
+
+
 register("hash", HashEmbeddingBackend)
+register("qwen3", _qwen3_factory)
 register("local", _unavailable("local"))
 register("api", _unavailable("api"))
 

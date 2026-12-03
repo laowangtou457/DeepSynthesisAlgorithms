@@ -123,9 +123,13 @@ class Settings(BaseSettings):
     #:    embedding 选型 P4 未定案、`ISSUE-022`（sources 承载形态）待裁决——
     #:    任何「启用即声称 RAG 达标」的用法都被禁止（PRO-005 §7 立场声明）。
     rag_enabled: bool = False
-    #: Embedding 后端名：hash（确定性占位，**非真实模型**）| local | api（未接入）。
-    #: 真实模型须在 P4 定案＋许可核验后注册，切换只改此项（LoRA 扩展接口预留）。
+    #: Embedding 后端名：hash（确定性占位，**非真实模型**）| qwen3（**P4 定案**，
+    #:    权重 `E:\models\Qwen3-Embedding-0.6B`）| local | api（未接入）。
     rag_embedding_backend: str = "hash"
+    #: Qwen3-Embedding 权重目录（工程外不入版本控制，同 CM-001 §11.3 第 5 行）。
+    rag_embedding_model_dir: str = r"E:\models\Qwen3-Embedding-0.6B"
+    #: embedding 推理设备：cpu（PRO-005 §3.6 路线 2——显存让给生成）| cuda。
+    rag_embedding_device: str = "cpu"
     #: 向量索引落盘目录。留空 ⇒ <工程根>/.wb-e2e/rag（gitignore）；
     #: 部署须指到 E/F 盘持久化路径（REQ-001 §10.1「C 盘只放运行环境」）。
     rag_index_dir: str = ""

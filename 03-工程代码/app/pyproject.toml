@@ -28,6 +28,12 @@ dependencies = [
 dev = [
   "pytest>=8.0",
 ]
+# RAG 检索层真实 embedding 后端（P4 定案 Qwen3-Embedding-0.6B）——重依赖不进主组，
+# 需要时显式安装：pip install .[rag]（PRO-005 §3.6：embedding 默认走 CPU）。
+rag = [
+  "torch>=2.0",
+  "transformers>=4.51",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

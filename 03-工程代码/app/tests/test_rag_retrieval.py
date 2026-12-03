@@ -204,3 +204,38 @@ def test_ascii_stage_names_unique(tmp_path) -> None:
     p1 = RetrieverRepository._ascii_stage("index.faiss")
     p2 = RetrieverRepository._ascii_stage("index.faiss")
     assert p1 != p2
+
+
+# ---- qwen3 真实后端（P4 定案）工厂逻辑（不加载权重）----
+def test_qwen3_factory_registered_and_real() -> None:
+    """qwen3 注册在案、声明真实（非占位）、1024 维——工厂逻辑本身不加载权重。"""
+    from app.inference.embedding_backend import Qwen3EmbeddingBackend
+
+    assert "qwen3" in available()
+    backend_cls = Qwen3EmbeddingBackend
+    assert backend_cls.name == "qwen3"
+    assert backend_cls.is_placeholder is False
+    inst = backend_cls(model_dir="E:/models/Qwen3-Embedding-0.6B", device="cpu")
+    assert inst.dimension == 1024
+    assert inst.is_placeholder is False
+    # encode 空列表不触发模型加载
+    assert inst.encode([]).shape == (0, 1024)
+
+
+def test_qwen3_missing_weight_dir_fails_closed(tmp_path, monkeypatch) -> None:
+    """权重目录未配置/不存在时显式报错，不静默回落 hash。"""
+    from app.core.errors import AppError
+    from app.inference.embedding_backend import Qwen3EmbeddingBackend
+
+    inst = Qwen3EmbeddingBackend(model_dir=str(tmp_path / "no_such_dir"))
+    with pytest.raises(AppError):
+        inst.encode(["任意文本"])
+
+
+def test_get_embedder_dispatches_qwen3_without_loading(monkeypatch) -> None:
+    """get_embedder('qwen3') 返回未加载实例（配置缺省走 Settings）。"""
+    emb = get_embedder("qwen3")
+    assert emb.name == "qwen3"
+    assert emb.is_placeholder is False
+    # 未加载（_model is None）——工厂只装配不加载
+    assert getattr(emb, "_model", None) is None
